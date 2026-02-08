@@ -1,0 +1,15 @@
+# Simulation files
+*.vcd
+*.vvp
+sim/pipeline_test
+
+# Schematic temporary files
+rtl/Cache_Word_schematic.v
+rtl/generate_schematic*.ys
+rtl/*.dot
+rtl/*.png
+
+# Synthesis/Implementation tools
+/home/kishor/riscv/sim/
+/home/kishor/riscv/rtl/cache_schematic.png
+/home/kishor/riscv/rtl/cache_schematic_quick.dot
