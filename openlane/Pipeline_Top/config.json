@@ -1,0 +1,46 @@
+{
+  "DESIGN_NAME": "Pipeline_Top",
+  "PDK": "sky130A",
+  "STD_CELL_LIBRARY": "sky130_fd_sc_hd",
+  "CLOCK_PORT": "clk",
+  "CLOCK_NET": "clk",
+  "CLOCK_PERIOD": 20,
+  "SYNTH_DEFINES": "USE_OPENRAM",
+  "VERILOG_FILES": [
+    "dir::../../rtl/common/pc_adder.v",
+    "dir::../../rtl/common/program_counter.v",
+    "dir::../../rtl/common/mux.v",
+    "dir::../../rtl/common/mux_4_1.v",
+    "dir::../../rtl/common/alu.v",
+    "dir::../../rtl/common/alu_decoder.v",
+    "dir::../../rtl/common/main_decoder.v",
+    "dir::../../rtl/common/control_unit_top.v",
+    "dir::../../rtl/common/Register_files.v",
+    "dir::../../rtl/common/sign_extend.v",
+    "dir::../../rtl/cache/L1_Cache.v",
+    "dir::../../rtl/cache/L2_Cache.v",
+    "dir::../../rtl/cache/Write_Buffer.v",
+    "dir::../../rtl/memory/Main_Memory.v",
+    "dir::../../rtl/memory/Mem_ReadOnly.v",
+    "dir::../../rtl/core/Branch_Predictor.v",
+    "dir::../../rtl/core/Hazard_unit.v",
+    "dir::../../rtl/core/Fetch_cycle.v",
+    "dir::../../rtl/core/Decode_cycle.v",
+    "dir::../../rtl/core/Execute_cycle.v",
+    "dir::../../rtl/core/Memory_cycle.v",
+    "dir::../../rtl/core/WriteBack_cycle.v",
+    "dir::../../rtl/core/Pipeline_Top.v"
+  ],
+  "VERILOG_FILES_BLACKBOX": [
+    "dir::../../../riscv-soc/openram/build/sky130_sram_4kbyte_1rw_32x1024_8.v"
+  ],
+  "EXTRA_LEFS": [
+    "dir::../../../riscv-soc/openram/build/sky130_sram_4kbyte_1rw_32x1024_8.lef"
+  ],
+  "EXTRA_GDS_FILES": [
+    "dir::../../../riscv-soc/openram/build/sky130_sram_4kbyte_1rw_32x1024_8.gds"
+  ],
+  "EXTRA_LIBS": [
+    "dir::../../../riscv-soc/openram/build/sky130_sram_4kbyte_1rw_32x1024_8_TT_1p8V_25C.lib"
+  ]
+}
