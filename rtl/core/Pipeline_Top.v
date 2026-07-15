@@ -172,18 +172,36 @@ module Pipeline_Top #(
         wire [127:0] dc_l2_wdata, dc_l2_rdata;
         wire        dc_l2_ready;
 
-        // AXI4-Lite interconnect (L2 Master ↔ Main Memory Slave)
+        // L2 ↔ AXI4_Adapter generic line-memory port
+        wire [31:0]  l2_mem_rd_addr, l2_mem_wr_addr;
+        wire [127:0] l2_mem_wr_data, l2_mem_rd_data;
+        wire         l2_mem_rd_en, l2_mem_rd_valid;
+        wire         l2_mem_wr_en, l2_mem_wr_done;
+
+        // AXI4-Full interconnect (Adapter Master ↔ Main Memory Slave)
+        wire [3:0]   axi_awid;
         wire [31:0]  axi_awaddr;
+        wire [7:0]   axi_awlen;
+        wire [2:0]   axi_awsize;
+        wire [1:0]   axi_awburst;
         wire         axi_awvalid, axi_awready;
         wire [127:0] axi_wdata;
         wire [15:0]  axi_wstrb;
+        wire         axi_wlast;
         wire         axi_wvalid, axi_wready;
+        wire [3:0]   axi_bid;
         wire [1:0]   axi_bresp;
         wire         axi_bvalid, axi_bready;
+        wire [3:0]   axi_arid;
         wire [31:0]  axi_araddr;
+        wire [7:0]   axi_arlen;
+        wire [2:0]   axi_arsize;
+        wire [1:0]   axi_arburst;
         wire         axi_arvalid, axi_arready;
+        wire [3:0]   axi_rid;
         wire [127:0] axi_rdata;
         wire [1:0]   axi_rresp;
+        wire         axi_rlast;
         wire         axi_rvalid, axi_rready;
 
         // Fetch Stage (with I-Cache)
@@ -234,7 +252,7 @@ module Pipeline_Top #(
             .dc_l2_ready(dc_l2_ready)
         );
 
-        // Unified L2 Cache (AXI4-Lite Master)
+        // Unified L2 Cache (generic line-memory master port)
         L2_Cache #(
             .ADDR_WIDTH(32), 
             .DATA_WIDTH(32),
@@ -257,41 +275,72 @@ module Pipeline_Top #(
             .dc_wdata(dc_l2_wdata),
             .dc_rdata(dc_l2_rdata), 
             .dc_ready(dc_l2_ready),
-            // AXI4-Lite Master
-            .M_AXI_AWADDR(axi_awaddr), 
-            .M_AXI_AWVALID(axi_awvalid),
-            .M_AXI_AWREADY(axi_awready),
-            .M_AXI_WDATA(axi_wdata), 
-            .M_AXI_WSTRB(axi_wstrb),
-            .M_AXI_WVALID(axi_wvalid), 
-            .M_AXI_WREADY(axi_wready),
-            .M_AXI_BRESP(axi_bresp), 
-            .M_AXI_BVALID(axi_bvalid),
-            .M_AXI_BREADY(axi_bready),
-            .M_AXI_ARADDR(axi_araddr), 
-            .M_AXI_ARVALID(axi_arvalid),
-            .M_AXI_ARREADY(axi_arready),
-            .M_AXI_RDATA(axi_rdata), 
-            .M_AXI_RRESP(axi_rresp),
-            .M_AXI_RVALID(axi_rvalid), 
-            .M_AXI_RREADY(axi_rready)
+            // Generic line-memory master port
+            .mem_rd_addr(l2_mem_rd_addr),
+            .mem_rd_en(l2_mem_rd_en),
+            .mem_rd_data(l2_mem_rd_data),
+            .mem_rd_valid(l2_mem_rd_valid),
+            .mem_wr_addr(l2_mem_wr_addr),
+            .mem_wr_data(l2_mem_wr_data),
+            .mem_wr_en(l2_mem_wr_en),
+            .mem_wr_done(l2_mem_wr_done)
         );
 
-        // Main Memory (AXI4-Lite Slave)
+        // AXI4-Full Master Adapter (line-mem port → AXI4-Full bursts)
+        AXI4_Adapter #(
+            .ADDR_WIDTH(32), .DATA_WIDTH(32),
+            .LINE_SIZE(4), .ID_WIDTH(4)
+        ) axi_adapter (
+            .clk(clk), .rst_n(rst),
+            // Upstream generic line-memory port
+            .mem_rd_en(l2_mem_rd_en),
+            .mem_rd_addr(l2_mem_rd_addr),
+            .mem_rd_data(l2_mem_rd_data),
+            .mem_rd_valid(l2_mem_rd_valid),
+            .mem_wr_en(l2_mem_wr_en),
+            .mem_wr_addr(l2_mem_wr_addr),
+            .mem_wr_data(l2_mem_wr_data),
+            .mem_wr_done(l2_mem_wr_done),
+            // Downstream AXI4-Full master
+            .M_AXI_AWID(axi_awid), .M_AXI_AWADDR(axi_awaddr),
+            .M_AXI_AWLEN(axi_awlen), .M_AXI_AWSIZE(axi_awsize),
+            .M_AXI_AWBURST(axi_awburst), .M_AXI_AWVALID(axi_awvalid),
+            .M_AXI_AWREADY(axi_awready),
+            .M_AXI_WDATA(axi_wdata), .M_AXI_WSTRB(axi_wstrb),
+            .M_AXI_WLAST(axi_wlast), .M_AXI_WVALID(axi_wvalid),
+            .M_AXI_WREADY(axi_wready),
+            .M_AXI_BID(axi_bid), .M_AXI_BRESP(axi_bresp),
+            .M_AXI_BVALID(axi_bvalid), .M_AXI_BREADY(axi_bready),
+            .M_AXI_ARID(axi_arid), .M_AXI_ARADDR(axi_araddr),
+            .M_AXI_ARLEN(axi_arlen), .M_AXI_ARSIZE(axi_arsize),
+            .M_AXI_ARBURST(axi_arburst), .M_AXI_ARVALID(axi_arvalid),
+            .M_AXI_ARREADY(axi_arready),
+            .M_AXI_RID(axi_rid), .M_AXI_RDATA(axi_rdata),
+            .M_AXI_RRESP(axi_rresp), .M_AXI_RLAST(axi_rlast),
+            .M_AXI_RVALID(axi_rvalid), .M_AXI_RREADY(axi_rready)
+        );
+
+        // Main Memory (AXI4-Full Slave)
         Main_Memory #(
             .ADDR_WIDTH(32), .LINE_SIZE(4),
             .MEM_DEPTH(4096), .LATENCY(10)
         ) main_mem (
             .clk(clk), .rst_n(rst),
-            .S_AXI_AWADDR(axi_awaddr), .S_AXI_AWVALID(axi_awvalid),
+            .S_AXI_AWID(axi_awid), .S_AXI_AWADDR(axi_awaddr),
+            .S_AXI_AWLEN(axi_awlen), .S_AXI_AWSIZE(axi_awsize),
+            .S_AXI_AWBURST(axi_awburst), .S_AXI_AWVALID(axi_awvalid),
             .S_AXI_AWREADY(axi_awready),
             .S_AXI_WDATA(axi_wdata), .S_AXI_WSTRB(axi_wstrb),
-            .S_AXI_WVALID(axi_wvalid), .S_AXI_WREADY(axi_wready),
-            .S_AXI_BRESP(axi_bresp), .S_AXI_BVALID(axi_bvalid),
-            .S_AXI_BREADY(axi_bready),
-            .S_AXI_ARADDR(axi_araddr), .S_AXI_ARVALID(axi_arvalid),
+            .S_AXI_WLAST(axi_wlast), .S_AXI_WVALID(axi_wvalid),
+            .S_AXI_WREADY(axi_wready),
+            .S_AXI_BID(axi_bid), .S_AXI_BRESP(axi_bresp),
+            .S_AXI_BVALID(axi_bvalid), .S_AXI_BREADY(axi_bready),
+            .S_AXI_ARID(axi_arid), .S_AXI_ARADDR(axi_araddr),
+            .S_AXI_ARLEN(axi_arlen), .S_AXI_ARSIZE(axi_arsize),
+            .S_AXI_ARBURST(axi_arburst), .S_AXI_ARVALID(axi_arvalid),
             .S_AXI_ARREADY(axi_arready),
-            .S_AXI_RDATA(axi_rdata), .S_AXI_RRESP(axi_rresp),
+            .S_AXI_RID(axi_rid), .S_AXI_RDATA(axi_rdata),
+            .S_AXI_RRESP(axi_rresp), .S_AXI_RLAST(axi_rlast),
             .S_AXI_RVALID(axi_rvalid), .S_AXI_RREADY(axi_rready)
         );
 
@@ -302,17 +351,29 @@ module Pipeline_Top #(
         // =====================================================================
 
         // I-Mem AXI interconnect
+        wire [3:0]   imem_arid;
         wire [31:0]  imem_araddr;
+        wire [7:0]   imem_arlen;
+        wire [2:0]   imem_arsize;
+        wire [1:0]   imem_arburst;
         wire         imem_arvalid, imem_arready;
+        wire [3:0]   imem_rid;
         wire [127:0] imem_rdata;
         wire [1:0]   imem_rresp;
+        wire         imem_rlast;
         wire         imem_rvalid, imem_rready;
 
         // D-Mem AXI interconnect
+        wire [3:0]   dmem_arid;
         wire [31:0]  dmem_araddr;
+        wire [7:0]   dmem_arlen;
+        wire [2:0]   dmem_arsize;
+        wire [1:0]   dmem_arburst;
         wire         dmem_arvalid, dmem_arready;
+        wire [3:0]   dmem_rid;
         wire [127:0] dmem_rdata;
         wire [1:0]   dmem_rresp;
+        wire         dmem_rlast;
         wire         dmem_rvalid, dmem_rready;
 
         // ---- Fetch with Mem_ReadOnly ----
@@ -343,9 +404,12 @@ module Pipeline_Top #(
             .clk(clk), .rst_n(rst),
             .cpu_req(rst), .cpu_addr(PCF_nc),
             .cpu_rdata(InstrF_nc), .cpu_stall(imem_stall),
-            .M_AXI_ARADDR(imem_araddr), .M_AXI_ARVALID(imem_arvalid),
+            .M_AXI_ARID(imem_arid), .M_AXI_ARADDR(imem_araddr),
+            .M_AXI_ARLEN(imem_arlen), .M_AXI_ARSIZE(imem_arsize),
+            .M_AXI_ARBURST(imem_arburst), .M_AXI_ARVALID(imem_arvalid),
             .M_AXI_ARREADY(imem_arready),
-            .M_AXI_RDATA(imem_rdata), .M_AXI_RRESP(imem_rresp),
+            .M_AXI_RID(imem_rid), .M_AXI_RDATA(imem_rdata),
+            .M_AXI_RRESP(imem_rresp), .M_AXI_RLAST(imem_rlast),
             .M_AXI_RVALID(imem_rvalid), .M_AXI_RREADY(imem_rready)
         );
 
@@ -384,9 +448,12 @@ module Pipeline_Top #(
             .clk(clk), .rst_n(rst),
             .cpu_req(mem_read_nc), .cpu_addr(ALUResultM),
             .cpu_rdata(ReadDataM_nc), .cpu_stall(dmem_stall),
-            .M_AXI_ARADDR(dmem_araddr), .M_AXI_ARVALID(dmem_arvalid),
+            .M_AXI_ARID(dmem_arid), .M_AXI_ARADDR(dmem_araddr),
+            .M_AXI_ARLEN(dmem_arlen), .M_AXI_ARSIZE(dmem_arsize),
+            .M_AXI_ARBURST(dmem_arburst), .M_AXI_ARVALID(dmem_arvalid),
             .M_AXI_ARREADY(dmem_arready),
-            .M_AXI_RDATA(dmem_rdata), .M_AXI_RRESP(dmem_rresp),
+            .M_AXI_RID(dmem_rid), .M_AXI_RDATA(dmem_rdata),
+            .M_AXI_RRESP(dmem_rresp), .M_AXI_RLAST(dmem_rlast),
             .M_AXI_RVALID(dmem_rvalid), .M_AXI_RREADY(dmem_rready)
         );
 
@@ -421,39 +488,49 @@ module Pipeline_Top #(
         assign pc_plus4W   = (!rst) ? 32'h0 : pc_plus4M_W_nc;
         assign ReadDataW   = (!rst) ? 32'h0 : ReadDataM_W_nc;
 
-        // ---- Instruction Main Memory (AXI4-Lite Slave) ----
+        // ---- Instruction Main Memory (AXI4-Full Slave) ----
         Main_Memory #(
             .ADDR_WIDTH(32), .LINE_SIZE(4),
             .MEM_DEPTH(4096), .LATENCY(10)
         ) i_mem (
             .clk(clk), .rst_n(rst),
-            .S_AXI_AWADDR(32'b0), .S_AXI_AWVALID(1'b0),
+            .S_AXI_AWID(4'b0), .S_AXI_AWADDR(32'b0),
+            .S_AXI_AWLEN(8'b0), .S_AXI_AWSIZE(3'b0),
+            .S_AXI_AWBURST(2'b0), .S_AXI_AWVALID(1'b0),
             .S_AXI_AWREADY(),
             .S_AXI_WDATA(128'b0), .S_AXI_WSTRB(16'b0),
-            .S_AXI_WVALID(1'b0), .S_AXI_WREADY(),
-            .S_AXI_BRESP(), .S_AXI_BVALID(),
+            .S_AXI_WLAST(1'b0), .S_AXI_WVALID(1'b0), .S_AXI_WREADY(),
+            .S_AXI_BID(), .S_AXI_BRESP(), .S_AXI_BVALID(),
             .S_AXI_BREADY(1'b0),
-            .S_AXI_ARADDR(imem_araddr), .S_AXI_ARVALID(imem_arvalid),
+            .S_AXI_ARID(imem_arid), .S_AXI_ARADDR(imem_araddr),
+            .S_AXI_ARLEN(imem_arlen), .S_AXI_ARSIZE(imem_arsize),
+            .S_AXI_ARBURST(imem_arburst), .S_AXI_ARVALID(imem_arvalid),
             .S_AXI_ARREADY(imem_arready),
-            .S_AXI_RDATA(imem_rdata), .S_AXI_RRESP(imem_rresp),
+            .S_AXI_RID(imem_rid), .S_AXI_RDATA(imem_rdata),
+            .S_AXI_RRESP(imem_rresp), .S_AXI_RLAST(imem_rlast),
             .S_AXI_RVALID(imem_rvalid), .S_AXI_RREADY(imem_rready)
         );
 
-        // ---- Data Main Memory (AXI4-Lite Slave) ----
+        // ---- Data Main Memory (AXI4-Full Slave) ----
         Main_Memory #(
             .ADDR_WIDTH(32), .LINE_SIZE(4),
             .MEM_DEPTH(4096), .LATENCY(10)
         ) d_mem (
             .clk(clk), .rst_n(rst),
-            .S_AXI_AWADDR(32'b0), .S_AXI_AWVALID(1'b0),
+            .S_AXI_AWID(4'b0), .S_AXI_AWADDR(32'b0),
+            .S_AXI_AWLEN(8'b0), .S_AXI_AWSIZE(3'b0),
+            .S_AXI_AWBURST(2'b0), .S_AXI_AWVALID(1'b0),
             .S_AXI_AWREADY(),
             .S_AXI_WDATA(128'b0), .S_AXI_WSTRB(16'b0),
-            .S_AXI_WVALID(1'b0), .S_AXI_WREADY(),
-            .S_AXI_BRESP(), .S_AXI_BVALID(),
+            .S_AXI_WLAST(1'b0), .S_AXI_WVALID(1'b0), .S_AXI_WREADY(),
+            .S_AXI_BID(), .S_AXI_BRESP(), .S_AXI_BVALID(),
             .S_AXI_BREADY(1'b0),
-            .S_AXI_ARADDR(dmem_araddr), .S_AXI_ARVALID(dmem_arvalid),
+            .S_AXI_ARID(dmem_arid), .S_AXI_ARADDR(dmem_araddr),
+            .S_AXI_ARLEN(dmem_arlen), .S_AXI_ARSIZE(dmem_arsize),
+            .S_AXI_ARBURST(dmem_arburst), .S_AXI_ARVALID(dmem_arvalid),
             .S_AXI_ARREADY(dmem_arready),
-            .S_AXI_RDATA(dmem_rdata), .S_AXI_RRESP(dmem_rresp),
+            .S_AXI_RID(dmem_rid), .S_AXI_RDATA(dmem_rdata),
+            .S_AXI_RRESP(dmem_rresp), .S_AXI_RLAST(dmem_rlast),
             .S_AXI_RVALID(dmem_rvalid), .S_AXI_RREADY(dmem_rready)
         );
 

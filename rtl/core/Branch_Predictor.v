@@ -43,11 +43,11 @@ module Branch_Predictor #(
 
     always @(posedge clk) begin
         if (!rst) begin
-            for (i = 0; i < BHT_SIZE; i = i + 1) bht[i] <= 2'b01;
+            for (i = 0; i < BHT_SIZE; i = i + 1) bht[i] = 2'b01;
             for (i = 0; i < BTB_SIZE; i = i + 1) begin
-                btb_valid[i] <= 1'b0;
-                btb_target[i] <= 32'b0;
-                btb_tag[i] <= {(31-BTB_INDEX_BITS-1){1'b0}};
+                btb_valid[i] = 1'b0;
+                btb_target[i] = 32'b0;
+                btb_tag[i] = {(31-BTB_INDEX_BITS-1){1'b0}};
             end
         end
         else if (branch_E || jump_E) begin

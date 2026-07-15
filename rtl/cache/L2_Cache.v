@@ -6,7 +6,8 @@
 // - Dual upstream ports: I-Cache (Port A) and D-Cache (Port B)
 // - D-Cache has priority in arbitration
 // - LRU replacement policy (true 2-bit per way)
-// - Dirty bit write-back to Main Memory via AXI4-Lite Master
+// - Dirty bit write-back to memory via a generic line-memory master port
+//   (an external AXI4_Adapter converts this to AXI4-Full bursts)
 // - 128 sets × 4 ways × 16 bytes/line = 8 KB
 // - Configurable access latency (default 3 cycles)
 // =============================================================================
@@ -39,88 +40,65 @@ module L2_Cache #(
     output reg  [LINE_WIDTH-1:0]   dc_rdata,
     output reg                     dc_ready,
 
-    // ---- AXI4-Lite Master Interface (Downstream to Main Memory) ----
-    // Write Address Channel
-    output reg  [ADDR_WIDTH-1:0]   M_AXI_AWADDR,
-    output reg                     M_AXI_AWVALID,
-    input  wire                    M_AXI_AWREADY,
-    // Write Data Channel
-    output reg  [LINE_WIDTH-1:0]   M_AXI_WDATA,
-    output reg  [LINE_SIZE*4-1:0]  M_AXI_WSTRB,
-    output reg                     M_AXI_WVALID,
-    input  wire                    M_AXI_WREADY,
-    // Write Response Channel
-    input  wire [1:0]              M_AXI_BRESP,
-    input  wire                    M_AXI_BVALID,
-    output reg                     M_AXI_BREADY,
-    // Read Address Channel
-    output reg  [ADDR_WIDTH-1:0]   M_AXI_ARADDR,
-    output reg                     M_AXI_ARVALID,
-    input  wire                    M_AXI_ARREADY,
-    // Read Data Channel
-    input  wire [LINE_WIDTH-1:0]   M_AXI_RDATA,
-    input  wire [1:0]              M_AXI_RRESP,
-    input  wire                    M_AXI_RVALID,
-    output reg                     M_AXI_RREADY
+    // ---- Generic Line-Memory Master Port (Downstream) ----
+    output reg  [ADDR_WIDTH-1:0]   mem_rd_addr,
+    output reg                     mem_rd_en,
+    input  wire [LINE_WIDTH-1:0]   mem_rd_data,
+    input  wire                    mem_rd_valid,
+    output reg  [ADDR_WIDTH-1:0]   mem_wr_addr,
+    output reg  [LINE_WIDTH-1:0]   mem_wr_data,
+    output reg                     mem_wr_en,
+    input  wire                    mem_wr_done
 );
 
     // =========================================================================
     // Local Parameters
     // =========================================================================
     localparam OFFSET_BITS = 2;
-    localparam WORD_BITS   = $clog2(LINE_SIZE);                                    // 2
-    localparam INDEX_BITS  = $clog2(NUM_SETS);                                     // 7
-    localparam TAG_BITS    = ADDR_WIDTH - INDEX_BITS - WORD_BITS - OFFSET_BITS;    // 21
-    localparam WAY_BITS    = $clog2(NUM_WAYS);                                     // 2
+    localparam WORD_BITS   = $clog2(LINE_SIZE);
+    localparam INDEX_BITS  = $clog2(NUM_SETS);
+    localparam TAG_BITS    = ADDR_WIDTH - INDEX_BITS - WORD_BITS - OFFSET_BITS;
+    localparam WAY_BITS    = $clog2(NUM_WAYS);
 
     // =========================================================================
     // FSM State Encoding
     // =========================================================================
     localparam [3:0] S_IDLE       = 4'b0000;
     localparam [3:0] S_LOOKUP     = 4'b0001;
-    localparam [3:0] S_WB_ADDR    = 4'b0010;  // AXI write address phase
-    localparam [3:0] S_WB_DATA    = 4'b0011;  // AXI write data phase
-    localparam [3:0] S_WB_RESP    = 4'b0100;  // AXI write response phase
-    localparam [3:0] S_ALLOC_ADDR = 4'b0101;  // AXI read address phase
-    localparam [3:0] S_ALLOC_DATA = 4'b0110;  // AXI read data phase
+    localparam [3:0] S_WB         = 4'b0010;
+    localparam [3:0] S_ALLOC      = 4'b0011;
     localparam [3:0] S_RESPOND    = 4'b0111;
 
     reg [3:0] state;
 
     // =========================================================================
-    // SRAM Arrays (per-way, flattened)
+    // SRAM Arrays
     // =========================================================================
     reg [LINE_WIDTH-1:0]  data_sram  [0:NUM_SETS-1][0:NUM_WAYS-1];
     reg [TAG_BITS-1:0]    tag_sram   [0:NUM_SETS-1][0:NUM_WAYS-1];
     reg                   valid_sram [0:NUM_SETS-1][0:NUM_WAYS-1];
     reg                   dirty_sram [0:NUM_SETS-1][0:NUM_WAYS-1];
-
-    // LRU: 2-bit counter per way per set (0 = LRU victim, 3 = MRU)
     reg [WAY_BITS-1:0]    lru_cnt    [0:NUM_SETS-1][0:NUM_WAYS-1];
 
     // =========================================================================
     // Latched Request
     // =========================================================================
-    reg                   req_source;    // 0 = I-Cache, 1 = D-Cache
+    reg                   req_source;
     reg                   req_we;
     reg [ADDR_WIDTH-1:0]  req_addr;
     reg [LINE_WIDTH-1:0]  req_wdata;
     reg [INDEX_BITS-1:0]  req_index;
     reg [TAG_BITS-1:0]    req_tag;
-
-    // Lookup counter
     reg [$clog2(L2_LATENCY):0] lookup_cnt;
 
-    // Hit detection results
+    // Hit/victim regs (written only with non-blocking)
     reg                   found_hit;
     reg [WAY_BITS-1:0]    hit_way;
     reg [WAY_BITS-1:0]    lru_victim;
-
-    // Fill data buffer
     reg [LINE_WIDTH-1:0]  fill_data;
 
     // =========================================================================
-    // Address Decomposition Helper (combinational)
+    // Address Decomposition (combinational)
     // =========================================================================
     function [INDEX_BITS-1:0] get_index;
         input [ADDR_WIDTH-1:0] addr;
@@ -133,77 +111,48 @@ module L2_Cache #(
     endfunction
 
     // =========================================================================
+    // Combinational tag compare — produces wires for the FSM to latch
+    // =========================================================================
+    reg                  comb_hit;
+    reg [WAY_BITS-1:0]   comb_hit_way;
+    reg [WAY_BITS-1:0]   comb_victim;
+    integer ci;
+
+    always @(*) begin
+        comb_hit     = 1'b0;
+        comb_hit_way = {WAY_BITS{1'b0}};
+        for (ci = 0; ci < NUM_WAYS; ci = ci + 1) begin
+            if (valid_sram[req_index][ci] && tag_sram[req_index][ci] == req_tag) begin
+                comb_hit     = 1'b1;
+                comb_hit_way = ci[WAY_BITS-1:0];
+            end
+        end
+    end
+
+    always @(*) begin
+        comb_victim = {WAY_BITS{1'b0}};
+        // Prefer invalid ways
+        for (ci = 0; ci < NUM_WAYS; ci = ci + 1) begin
+            if (!valid_sram[req_index][ci])
+                comb_victim = ci[WAY_BITS-1:0];
+        end
+        // If all valid, pick LRU=0
+        if (valid_sram[req_index][0] && valid_sram[req_index][1] &&
+            valid_sram[req_index][2] && valid_sram[req_index][3]) begin
+            for (ci = 0; ci < NUM_WAYS; ci = ci + 1) begin
+                if (lru_cnt[req_index][ci] == {WAY_BITS{1'b0}})
+                    comb_victim = ci[WAY_BITS-1:0];
+            end
+        end
+    end
+
+    // =========================================================================
     // Reset helpers
     // =========================================================================
     integer init_s, init_w;
 
     // =========================================================================
-    // LRU Update Task — call on every access (hit or fill)
-    // =========================================================================
-    task update_lru;
-        input [INDEX_BITS-1:0] set;
-        input [WAY_BITS-1:0]   accessed_way;
-        integer lru_i;
-        reg [WAY_BITS-1:0] old_val;
-        begin
-            old_val = lru_cnt[set][accessed_way];
-            for (lru_i = 0; lru_i < NUM_WAYS; lru_i = lru_i + 1) begin
-                if (lru_cnt[set][lru_i] > old_val)
-                    lru_cnt[set][lru_i] = lru_cnt[set][lru_i] - 1;
-            end
-            lru_cnt[set][accessed_way] = NUM_WAYS - 1; // MRU
-        end
-    endtask
-
-    // =========================================================================
-    // Find LRU Victim (combinational helper)
-    // =========================================================================
-    task find_lru_victim;
-        input  [INDEX_BITS-1:0] set;
-        output [WAY_BITS-1:0]   victim;
-        integer fi;
-        begin
-            victim = 0;
-            for (fi = 0; fi < NUM_WAYS; fi = fi + 1) begin
-                // Also prefer invalid ways first
-                if (!valid_sram[set][fi]) begin
-                    victim = fi[WAY_BITS-1:0];
-                end
-            end
-            // If all valid, find LRU=0
-            if (valid_sram[set][0] && valid_sram[set][1] &&
-                valid_sram[set][2] && valid_sram[set][3]) begin
-                for (fi = 0; fi < NUM_WAYS; fi = fi + 1) begin
-                    if (lru_cnt[set][fi] == 0)
-                        victim = fi[WAY_BITS-1:0];
-                end
-            end
-        end
-    endtask
-
-    // =========================================================================
-    // Tag Comparison Task
-    // =========================================================================
-    task do_tag_compare;
-        input  [INDEX_BITS-1:0] set;
-        input  [TAG_BITS-1:0]   comp_tag;
-        output                  is_hit;
-        output [WAY_BITS-1:0]   which_way;
-        integer ti;
-        begin
-            is_hit    = 1'b0;
-            which_way = 0;
-            for (ti = 0; ti < NUM_WAYS; ti = ti + 1) begin
-                if (valid_sram[set][ti] && tag_sram[set][ti] == comp_tag) begin
-                    is_hit    = 1'b1;
-                    which_way = ti[WAY_BITS-1:0];
-                end
-            end
-        end
-    endtask
-
-    // =========================================================================
-    // FSM — Main L2 Controller Logic with AXI4-Lite Master
+    // FSM
     // =========================================================================
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -223,46 +172,33 @@ module L2_Cache #(
             ic_rdata   <= {LINE_WIDTH{1'b0}};
             dc_rdata   <= {LINE_WIDTH{1'b0}};
             fill_data  <= {LINE_WIDTH{1'b0}};
-            // AXI reset
-            M_AXI_AWVALID <= 1'b0;
-            M_AXI_WVALID  <= 1'b0;
-            M_AXI_BREADY  <= 1'b0;
-            M_AXI_ARVALID <= 1'b0;
-            M_AXI_RREADY  <= 1'b0;
-            M_AXI_AWADDR  <= {ADDR_WIDTH{1'b0}};
-            M_AXI_WDATA   <= {LINE_WIDTH{1'b0}};
-            M_AXI_WSTRB   <= {LINE_SIZE*4{1'b0}};
-            M_AXI_ARADDR  <= {ADDR_WIDTH{1'b0}};
+            mem_rd_en  <= 1'b0;
+            mem_wr_en  <= 1'b0;
+            mem_rd_addr <= {ADDR_WIDTH{1'b0}};
+            mem_wr_addr <= {ADDR_WIDTH{1'b0}};
+            mem_wr_data <= {LINE_WIDTH{1'b0}};
 
             for (init_s = 0; init_s < NUM_SETS; init_s = init_s + 1) begin
                 for (init_w = 0; init_w < NUM_WAYS; init_w = init_w + 1) begin
-                    data_sram[init_s][init_w]  <= {LINE_WIDTH{1'b0}};
-                    tag_sram[init_s][init_w]   <= {TAG_BITS{1'b0}};
-                    valid_sram[init_s][init_w] <= 1'b0;
-                    dirty_sram[init_s][init_w] <= 1'b0;
-                    lru_cnt[init_s][init_w]    <= init_w[WAY_BITS-1:0];
+                    data_sram[init_s][init_w]  = {LINE_WIDTH{1'b0}};
+                    tag_sram[init_s][init_w]   = {TAG_BITS{1'b0}};
+                    valid_sram[init_s][init_w] = 1'b0;
+                    dirty_sram[init_s][init_w] = 1'b0;
+                    lru_cnt[init_s][init_w]    = init_w[WAY_BITS-1:0];
                 end
             end
         end
         else begin
-            // Default: deassert ready signals (pulse for 1 cycle)
             ic_ready <= 1'b0;
             dc_ready <= 1'b0;
 
             case (state)
 
-                // =============================================================
-                // IDLE — Arbitrate between I-Cache and D-Cache requests
-                // =============================================================
                 S_IDLE: begin
-                    M_AXI_AWVALID <= 1'b0;
-                    M_AXI_WVALID  <= 1'b0;
-                    M_AXI_ARVALID <= 1'b0;
-                    M_AXI_BREADY  <= 1'b0;
-                    M_AXI_RREADY  <= 1'b0;
+                    mem_rd_en <= 1'b0;
+                    mem_wr_en <= 1'b0;
 
                     if (dc_req) begin
-                        // D-Cache has priority
                         req_source <= 1'b1;
                         req_we     <= dc_we;
                         req_addr   <= dc_addr;
@@ -284,137 +220,98 @@ module L2_Cache #(
                     end
                 end
 
-                // =============================================================
-                // LOOKUP — Simulate L2 access latency, then check tags
-                // =============================================================
                 S_LOOKUP: begin
                     if (lookup_cnt < L2_LATENCY - 1) begin
                         lookup_cnt <= lookup_cnt + 1;
                     end
                     else begin
-                        // Latency elapsed — perform tag comparison
-                        do_tag_compare(req_index, req_tag, found_hit, hit_way);
-                        find_lru_victim(req_index, lru_victim);
+                        // Latch combinational results
+                        found_hit  <= comb_hit;
+                        hit_way    <= comb_hit_way;
+                        lru_victim <= comb_victim;
 
-                        if (found_hit) begin
-                            // --- L2 HIT ---
+                        if (comb_hit) begin
                             if (req_we) begin
-                                // Write (L1 writeback): update data, mark dirty
-                                data_sram[req_index][hit_way]  <= req_wdata;
-                                dirty_sram[req_index][hit_way] <= 1'b1;
+                                data_sram[req_index][comb_hit_way]  <= req_wdata;
+                                dirty_sram[req_index][comb_hit_way] <= 1'b1;
                             end
-                            // Update LRU
-                            update_lru(req_index, hit_way);
+                            // Update LRU (blocking inside sequential is acceptable
+                            // for lru_cnt since we never NBA these in this state)
+                            begin : lru_hit_update
+                                reg [WAY_BITS-1:0] old_v;
+                                integer li;
+                                old_v = lru_cnt[req_index][comb_hit_way];
+                                for (li = 0; li < NUM_WAYS; li = li + 1) begin
+                                    if (lru_cnt[req_index][li] > old_v)
+                                        lru_cnt[req_index][li] = lru_cnt[req_index][li] - {{(WAY_BITS-1){1'b0}}, 1'b1};
+                                end
+                                lru_cnt[req_index][comb_hit_way] = NUM_WAYS[WAY_BITS-1:0] - {{(WAY_BITS-1){1'b0}}, 1'b1};
+                            end
 
-                            // Respond to requester
                             state <= S_RESPOND;
-                            fill_data <= data_sram[req_index][hit_way];
+                            fill_data <= data_sram[req_index][comb_hit_way];
                         end
                         else begin
-                            // --- L2 MISS ---
-                            if (valid_sram[req_index][lru_victim] &&
-                                dirty_sram[req_index][lru_victim]) begin
-                                // Dirty victim → write back via AXI4-Lite
-                                state         <= S_WB_ADDR;
-                                M_AXI_AWADDR  <= {tag_sram[req_index][lru_victim],
-                                                  req_index,
-                                                  {WORD_BITS{1'b0}}, {OFFSET_BITS{1'b0}}};
-                                M_AXI_AWVALID <= 1'b1;
-                                // Pre-load write data
-                                M_AXI_WDATA   <= data_sram[req_index][lru_victim];
-                                M_AXI_WSTRB   <= {(LINE_SIZE*4){1'b1}};
+                            if (valid_sram[req_index][comb_victim] &&
+                                dirty_sram[req_index][comb_victim]) begin
+                                state       <= S_WB;
+                                mem_wr_addr <= {tag_sram[req_index][comb_victim],
+                                                req_index,
+                                                {WORD_BITS{1'b0}}, {OFFSET_BITS{1'b0}}};
+                                mem_wr_data <= data_sram[req_index][comb_victim];
+                                mem_wr_en   <= 1'b1;
                             end
                             else begin
-                                // Clean victim → allocate directly via AXI4-Lite read
-                                state         <= S_ALLOC_ADDR;
-                                M_AXI_ARADDR  <= req_addr;
-                                M_AXI_ARVALID <= 1'b1;
+                                state       <= S_ALLOC;
+                                mem_rd_addr <= req_addr;
+                                mem_rd_en   <= 1'b1;
                             end
                         end
                     end
                 end
 
-                // =============================================================
-                // WB_ADDR — AXI Write Address phase
-                // =============================================================
-                S_WB_ADDR: begin
-                    if (M_AXI_AWREADY) begin
-                        M_AXI_AWVALID <= 1'b0;
-                        // Move to write data phase
-                        M_AXI_WVALID  <= 1'b1;
-                        state         <= S_WB_DATA;
+                S_WB: begin
+                    if (mem_wr_done) begin
+                        mem_wr_en   <= 1'b0;
+                        mem_rd_addr <= req_addr;
+                        mem_rd_en   <= 1'b1;
+                        state       <= S_ALLOC;
                     end
                 end
 
-                // =============================================================
-                // WB_DATA — AXI Write Data phase
-                // =============================================================
-                S_WB_DATA: begin
-                    if (M_AXI_WREADY) begin
-                        M_AXI_WVALID <= 1'b0;
-                        // Wait for write response
-                        M_AXI_BREADY <= 1'b1;
-                        state        <= S_WB_RESP;
-                    end
-                end
+                S_ALLOC: begin
+                    if (mem_rd_valid) begin
+                        mem_rd_en <= 1'b0;
 
-                // =============================================================
-                // WB_RESP — AXI Write Response phase, then allocate
-                // =============================================================
-                S_WB_RESP: begin
-                    if (M_AXI_BVALID) begin
-                        M_AXI_BREADY  <= 1'b0;
-                        // Writeback complete, now fetch new line via AXI read
-                        M_AXI_ARADDR  <= req_addr;
-                        M_AXI_ARVALID <= 1'b1;
-                        state         <= S_ALLOC_ADDR;
-                    end
-                end
-
-                // =============================================================
-                // ALLOC_ADDR — AXI Read Address phase
-                // =============================================================
-                S_ALLOC_ADDR: begin
-                    if (M_AXI_ARREADY) begin
-                        M_AXI_ARVALID <= 1'b0;
-                        M_AXI_RREADY  <= 1'b1;
-                        state         <= S_ALLOC_DATA;
-                    end
-                end
-
-                // =============================================================
-                // ALLOC_DATA — AXI Read Data phase
-                // =============================================================
-                S_ALLOC_DATA: begin
-                    if (M_AXI_RVALID) begin
-                        M_AXI_RREADY <= 1'b0;
-
-                        // Fill L2 cache with data from memory
                         if (req_we) begin
-                            // L1 writeback that missed L2: store L1's data
                             data_sram[req_index][lru_victim]  <= req_wdata;
                             dirty_sram[req_index][lru_victim] <= 1'b1;
                             fill_data <= req_wdata;
                         end
                         else begin
-                            // Read miss: store memory data
-                            data_sram[req_index][lru_victim]  <= M_AXI_RDATA;
+                            data_sram[req_index][lru_victim]  <= mem_rd_data;
                             dirty_sram[req_index][lru_victim] <= 1'b0;
-                            fill_data <= M_AXI_RDATA;
+                            fill_data <= mem_rd_data;
                         end
                         tag_sram[req_index][lru_victim]   <= req_tag;
                         valid_sram[req_index][lru_victim] <= 1'b1;
 
-                        // Update LRU
-                        update_lru(req_index, lru_victim);
+                        // Update LRU for alloc
+                        begin : lru_alloc_update
+                            reg [WAY_BITS-1:0] old_v;
+                            integer li;
+                            old_v = lru_cnt[req_index][lru_victim];
+                            for (li = 0; li < NUM_WAYS; li = li + 1) begin
+                                if (lru_cnt[req_index][li] > old_v)
+                                    lru_cnt[req_index][li] = lru_cnt[req_index][li] - {{(WAY_BITS-1){1'b0}}, 1'b1};
+                            end
+                            lru_cnt[req_index][lru_victim] = NUM_WAYS[WAY_BITS-1:0] - {{(WAY_BITS-1){1'b0}}, 1'b1};
+                        end
 
                         state <= S_RESPOND;
                     end
                 end
 
-                // =============================================================
-                // RESPOND — Drive ready + data back to requesting L1
-                // =============================================================
                 S_RESPOND: begin
                     if (req_source) begin
                         dc_ready <= 1'b1;

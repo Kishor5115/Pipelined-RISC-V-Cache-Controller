@@ -1,10 +1,11 @@
 `ifndef MAIN_MEMORY_V
 `define MAIN_MEMORY_V
 // =============================================================================
-//? Main_Memory.v — External Main Memory with AXI4-Lite Slave Interface
+//? Main_Memory.v — External Main Memory with AXI4-Full Slave Interface
 // =============================================================================
 // - Word-addressable internal storage, line-width external interface
-// - Full AXI4-Lite slave with 5 channels (AR, R, AW, W, B)
+// - Full AXI4-Full slave: AW/W/B/AR/R channels with ID, LEN, SIZE, BURST,
+//   WLAST/RLAST sideband (single-beat INCR bursts: AWLEN/ARLEN = 0)
 // - Configurable latency (default 10 cycles)
 // - FSM: IDLE → RD_ACCESS/WR_ACCESS → RD_RESP/WR_RESP
 // =============================================================================
@@ -14,32 +15,45 @@ module Main_Memory #(
     parameter DATA_WIDTH  = 32,
     parameter LINE_SIZE   = 4,       // Words per cache line
     parameter MEM_DEPTH   = 4096,    // Number of addressable words (16 KB)
-    parameter LATENCY     = 10       // Access latency in clock cycles
+    parameter LATENCY     = 10,      // Access latency in clock cycles
+    parameter ID_WIDTH    = 4
 )(
     input  wire                    clk,
     input  wire                    rst_n,
 
-    // ---- AXI4-Lite Slave Interface ----
+    // ---- AXI4-Full Slave Interface ----
     // Write Address Channel
+    input  wire [ID_WIDTH-1:0]     S_AXI_AWID,
     input  wire [ADDR_WIDTH-1:0]   S_AXI_AWADDR,
+    input  wire [7:0]              S_AXI_AWLEN,
+    input  wire [2:0]              S_AXI_AWSIZE,
+    input  wire [1:0]              S_AXI_AWBURST,
     input  wire                    S_AXI_AWVALID,
     output reg                     S_AXI_AWREADY,
     // Write Data Channel
     input  wire [LINE_SIZE*DATA_WIDTH-1:0] S_AXI_WDATA,
     input  wire [LINE_SIZE*4-1:0]  S_AXI_WSTRB,
+    input  wire                    S_AXI_WLAST,
     input  wire                    S_AXI_WVALID,
     output reg                     S_AXI_WREADY,
     // Write Response Channel
+    output reg  [ID_WIDTH-1:0]     S_AXI_BID,
     output reg  [1:0]              S_AXI_BRESP,
     output reg                     S_AXI_BVALID,
     input  wire                    S_AXI_BREADY,
     // Read Address Channel
+    input  wire [ID_WIDTH-1:0]     S_AXI_ARID,
     input  wire [ADDR_WIDTH-1:0]   S_AXI_ARADDR,
+    input  wire [7:0]              S_AXI_ARLEN,
+    input  wire [2:0]              S_AXI_ARSIZE,
+    input  wire [1:0]              S_AXI_ARBURST,
     input  wire                    S_AXI_ARVALID,
     output reg                     S_AXI_ARREADY,
     // Read Data Channel
+    output reg  [ID_WIDTH-1:0]     S_AXI_RID,
     output reg  [LINE_SIZE*DATA_WIDTH-1:0] S_AXI_RDATA,
     output reg  [1:0]              S_AXI_RRESP,
+    output reg                     S_AXI_RLAST,
     output reg                     S_AXI_RVALID,
     input  wire                    S_AXI_RREADY
 );
@@ -167,6 +181,7 @@ module Main_Memory #(
     // Latched request
     reg [ADDR_WIDTH-1:0]   latched_addr;
     reg [LINE_WIDTH-1:0]   latched_wdata;
+    reg [ID_WIDTH-1:0]     latched_id;
 
     // =========================================================================
     // FSM Logic — AXI4-Lite Slave
@@ -185,6 +200,10 @@ module Main_Memory #(
             S_AXI_RDATA   <= 0;
             S_AXI_BRESP   <= 0;
             S_AXI_RRESP   <= 0;
+            S_AXI_BID     <= 0;
+            S_AXI_RID     <= 0;
+            S_AXI_RLAST   <= 1'b0;
+            latched_id    <= 0;
         end
         else begin
             case (state)
@@ -202,12 +221,14 @@ module Main_Memory #(
                     if (S_AXI_ARVALID) begin
                         S_AXI_ARREADY <= 1'b1;
                         latched_addr  <= S_AXI_ARADDR;
+                        latched_id    <= S_AXI_ARID;
                         counter       <= 0;
                         state         <= S_RD_ACC;
                     end
                     else if (S_AXI_AWVALID) begin
                         S_AXI_AWREADY <= 1'b1;
                         latched_addr  <= S_AXI_AWADDR;
+                        latched_id    <= S_AXI_AWID;
                         counter       <= 0;
                         state         <= S_WR_ACC;
                     end
@@ -221,6 +242,8 @@ module Main_Memory #(
                     if (counter >= LATENCY - 1) begin
                         S_AXI_RDATA  <= ram_rdata;
                         S_AXI_RRESP  <= 2'b00;
+                        S_AXI_RID    <= latched_id;
+                        S_AXI_RLAST  <= 1'b1;   // single-beat burst
                         S_AXI_RVALID <= 1'b1;
                         state        <= S_RD_RESP;
                     end
@@ -235,6 +258,7 @@ module Main_Memory #(
                 S_RD_RESP: begin
                     if (S_AXI_RREADY) begin
                         S_AXI_RVALID <= 1'b0;
+                        S_AXI_RLAST  <= 1'b0;
                         state        <= S_IDLE;
                     end
                 end
@@ -254,6 +278,7 @@ module Main_Memory #(
 
                     if (counter >= LATENCY - 1) begin
                         S_AXI_BRESP  <= 2'b00;
+                        S_AXI_BID    <= latched_id;
                         S_AXI_BVALID <= 1'b1;
                         state        <= S_WR_RESP;
                     end

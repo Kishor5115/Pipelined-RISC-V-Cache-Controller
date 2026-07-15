@@ -8,3 +8,5 @@ fpga/
 my_doc/
 
 openlane/Pipeline_Top/runs/
+
+CLAUDE.md

@@ -119,7 +119,11 @@ module Memory_cycle(
         .ADDR_WIDTH(32),
         .DATA_WIDTH(32),
         .LINE_SIZE(4),
+`ifdef SYNTH_SMALL_CACHE
+        .NUM_LINES(16),
+`else
         .NUM_LINES(64),
+`endif
         .READ_ONLY(0)
     ) d_cache (
         .clk(clk),

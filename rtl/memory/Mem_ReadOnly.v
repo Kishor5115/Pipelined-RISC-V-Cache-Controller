@@ -1,9 +1,9 @@
 `ifndef MEM_READONLY_V
 `define MEM_READONLY_V
 // =============================================================================
-// Mem_ReadOnly.v — Read-only, no-cache memory interface with AXI4-Lite
+// Mem_ReadOnly.v — Read-only, no-cache memory interface with AXI4-Full
 // =============================================================================
-// - Converts word requests into line-based AXI4-Lite read transactions
+// - Converts word requests into single-beat AXI4-Full line read transactions
 // - Buffers last fetched line to avoid re-fetching same line
 // - Stalls pipeline until AXI read completes on line miss
 // - Used in USE_CACHE=0 mode for direct memory access
@@ -12,7 +12,8 @@
 module Mem_ReadOnly #(
     parameter ADDR_WIDTH = 32,
     parameter DATA_WIDTH = 32,
-    parameter LINE_SIZE  = 4
+    parameter LINE_SIZE  = 4,
+    parameter ID_WIDTH   = 4
 )(
     input  wire                    clk,
     input  wire                    rst_n,
@@ -23,12 +24,18 @@ module Mem_ReadOnly #(
     output wire [DATA_WIDTH-1:0]   cpu_rdata,
     output wire                    cpu_stall,
 
-    // ---- AXI4-Lite Master Interface (Read-Only) ----
+    // ---- AXI4-Full Master Interface (Read-Only) ----
+    output reg  [ID_WIDTH-1:0]     M_AXI_ARID,
     output reg  [ADDR_WIDTH-1:0]   M_AXI_ARADDR,
+    output reg  [7:0]              M_AXI_ARLEN,
+    output reg  [2:0]              M_AXI_ARSIZE,
+    output reg  [1:0]              M_AXI_ARBURST,
     output reg                     M_AXI_ARVALID,
     input  wire                    M_AXI_ARREADY,
+    input  wire [ID_WIDTH-1:0]     M_AXI_RID,
     input  wire [LINE_SIZE*DATA_WIDTH-1:0] M_AXI_RDATA,
     input  wire [1:0]              M_AXI_RRESP,
+    input  wire                    M_AXI_RLAST,
     input  wire                    M_AXI_RVALID,
     output reg                     M_AXI_RREADY
 );
@@ -37,6 +44,11 @@ module Mem_ReadOnly #(
     localparam OFFSET_BITS = 2;
     localparam WORD_BITS   = $clog2(LINE_SIZE);
     localparam LINE_ADDR_BITS = ADDR_WIDTH - OFFSET_BITS - WORD_BITS;
+
+    // AXI4-Full single-beat (INCR) burst constants for 128-bit line reads
+    localparam [7:0] BURST_LEN  = 8'd0;                 // 1 beat
+    localparam [2:0] BURST_SIZE = 3'($clog2(LINE_WIDTH/8)); // 16 bytes -> 4
+    localparam [1:0] BURST_INCR = 2'b01;
 
     localparam [1:0] S_IDLE     = 2'b00;
     localparam [1:0] S_AR_PHASE = 2'b01;
@@ -92,6 +104,10 @@ module Mem_ReadOnly #(
             M_AXI_ARVALID <= 1'b0;
             M_AXI_RREADY  <= 1'b0;
             M_AXI_ARADDR  <= {ADDR_WIDTH{1'b0}};
+            M_AXI_ARID    <= {ID_WIDTH{1'b0}};
+            M_AXI_ARLEN   <= 8'd0;
+            M_AXI_ARSIZE  <= 3'd0;
+            M_AXI_ARBURST <= 2'd0;
             line_data     <= {LINE_WIDTH{1'b0}};
             line_tag      <= {LINE_ADDR_BITS{1'b0}};
             line_valid    <= 1'b0;
@@ -108,6 +124,10 @@ module Mem_ReadOnly #(
                         latched_word_offset <= word_offset;
                         latched_line_tag    <= req_line_tag;
                         M_AXI_ARADDR  <= line_addr;
+                        M_AXI_ARID    <= {ID_WIDTH{1'b0}};
+                        M_AXI_ARLEN   <= BURST_LEN;
+                        M_AXI_ARSIZE  <= BURST_SIZE;
+                        M_AXI_ARBURST <= BURST_INCR;
                         M_AXI_ARVALID <= 1'b1;
                         state         <= S_AR_PHASE;
                     end
