@@ -180,11 +180,11 @@ module L2_Cache #(
 
             for (init_s = 0; init_s < NUM_SETS; init_s = init_s + 1) begin
                 for (init_w = 0; init_w < NUM_WAYS; init_w = init_w + 1) begin
-                    data_sram[init_s][init_w]  = {LINE_WIDTH{1'b0}};
-                    tag_sram[init_s][init_w]   = {TAG_BITS{1'b0}};
-                    valid_sram[init_s][init_w] = 1'b0;
-                    dirty_sram[init_s][init_w] = 1'b0;
-                    lru_cnt[init_s][init_w]    = init_w[WAY_BITS-1:0];
+                    data_sram[init_s][init_w]  <= {LINE_WIDTH{1'b0}};
+                    tag_sram[init_s][init_w]   <= {TAG_BITS{1'b0}};
+                    valid_sram[init_s][init_w] <= 1'b0;
+                    dirty_sram[init_s][init_w] <= 1'b0;
+                    lru_cnt[init_s][init_w]    <= init_w[WAY_BITS-1:0];
                 end
             end
         end
@@ -235,17 +235,19 @@ module L2_Cache #(
                                 data_sram[req_index][comb_hit_way]  <= req_wdata;
                                 dirty_sram[req_index][comb_hit_way] <= 1'b1;
                             end
-                            // Update LRU (blocking inside sequential is acceptable
-                            // for lru_cnt since we never NBA these in this state)
+                            // Update LRU (non-blocking; each way is written at
+                            // most once per edge and old_v is captured first, so
+                            // this is behavior-identical to the prior blocking
+                            // form while keeping all lru_cnt writes NBA-consistent)
                             begin : lru_hit_update
                                 reg [WAY_BITS-1:0] old_v;
                                 integer li;
                                 old_v = lru_cnt[req_index][comb_hit_way];
                                 for (li = 0; li < NUM_WAYS; li = li + 1) begin
                                     if (lru_cnt[req_index][li] > old_v)
-                                        lru_cnt[req_index][li] = lru_cnt[req_index][li] - {{(WAY_BITS-1){1'b0}}, 1'b1};
+                                        lru_cnt[req_index][li] <= lru_cnt[req_index][li] - {{(WAY_BITS-1){1'b0}}, 1'b1};
                                 end
-                                lru_cnt[req_index][comb_hit_way] = NUM_WAYS[WAY_BITS-1:0] - {{(WAY_BITS-1){1'b0}}, 1'b1};
+                                lru_cnt[req_index][comb_hit_way] <= NUM_WAYS[WAY_BITS-1:0] - {{(WAY_BITS-1){1'b0}}, 1'b1};
                             end
 
                             state <= S_RESPOND;
@@ -296,16 +298,16 @@ module L2_Cache #(
                         tag_sram[req_index][lru_victim]   <= req_tag;
                         valid_sram[req_index][lru_victim] <= 1'b1;
 
-                        // Update LRU for alloc
+                        // Update LRU for alloc (non-blocking; see lru_hit_update)
                         begin : lru_alloc_update
                             reg [WAY_BITS-1:0] old_v;
                             integer li;
                             old_v = lru_cnt[req_index][lru_victim];
                             for (li = 0; li < NUM_WAYS; li = li + 1) begin
                                 if (lru_cnt[req_index][li] > old_v)
-                                    lru_cnt[req_index][li] = lru_cnt[req_index][li] - {{(WAY_BITS-1){1'b0}}, 1'b1};
+                                    lru_cnt[req_index][li] <= lru_cnt[req_index][li] - {{(WAY_BITS-1){1'b0}}, 1'b1};
                             end
-                            lru_cnt[req_index][lru_victim] = NUM_WAYS[WAY_BITS-1:0] - {{(WAY_BITS-1){1'b0}}, 1'b1};
+                            lru_cnt[req_index][lru_victim] <= NUM_WAYS[WAY_BITS-1:0] - {{(WAY_BITS-1){1'b0}}, 1'b1};
                         end
 
                         state <= S_RESPOND;

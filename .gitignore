@@ -1,7 +1,7 @@
 # Simulation files
 *.vcd
 *.vvp
-sim/pipeline_test
+sim/
 
 fpga/
 
